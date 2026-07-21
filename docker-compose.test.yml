@@ -1,0 +1,15 @@
+services:
+  test-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    environment:
+
+      - PIPELINE_DISABLE_DB_MOCK=1
+      - TESTING=true
+      - CI=true
+    command: sh -c "python -m pytest tests/ -v -rA --tb=short --timeout=60"
+
+    volumes:
+      - ./test-results:/app/test-results
+

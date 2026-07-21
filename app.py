@@ -11,7 +11,7 @@ from flask import (
 from werkzeug.utils import secure_filename
 from werkzeug.security import generate_password_hash, check_password_hash
 import os
-import mysql.connector
+import sqlite3
 from dotenv import load_dotenv
 from functools import wraps
 import random
@@ -36,12 +36,8 @@ app.config["UPLOAD_FOLDER"] = "uploads"
 
 def get_db_connection():
     """Create and return a new database connection"""
-    return mysql.connector.connect(
-        host=os.getenv("DB_HOST"),
-        user=os.getenv("DB_USER"),
-        password=os.getenv("DB_PASS"),
-        database=os.getenv("DB_NAME"),
-        port=int(os.getenv("DB_PORT", 3306)),
+    return sqlite3.connect(
+        os.getenv("DB_NAME", "database.db")
     )
 
 
@@ -51,7 +47,7 @@ def initialize_database():
     curr = None
     try:
         conn = get_db_connection()
-        curr = conn.cursor(dictionary=True)
+        curr = conn.cursor()
 
         curr.execute(
             """
@@ -164,7 +160,7 @@ def populate_syllabus():
     curr = None
     try:
         conn = get_db_connection()
-        curr = conn.cursor(dictionary=True)
+        curr = conn.cursor()
 
         # Check if syllabus is empty
         curr.execute("SELECT COUNT(*) as count FROM syllabus")
@@ -178,7 +174,7 @@ def populate_syllabus():
             ]
 
             curr.executemany(
-                "INSERT INTO syllabus (day, topic, description) VALUES (%s, %s, %s)",
+                "INSERT INTO syllabus (day, topic, description) VALUES (?, ?, ?)",
                 sample_data,
             )
             conn.commit()
@@ -208,7 +204,7 @@ def days():
     curr = None
     try:
         conn = get_db_connection()
-        curr = conn.cursor(dictionary=True)
+        curr = conn.cursor()
 
         # Fetch all syllabus days with information about whether questions exist
         curr.execute(
@@ -250,14 +246,14 @@ def subscription():
     curr = None
     try:
         conn = get_db_connection()
-        curr = conn.cursor(dictionary=True)
+        curr = conn.cursor()
         
         curr.execute(
-            "SELECT subscription FROM users WHERE id = %s",
+            "SELECT subscription FROM users WHERE id = ?",
             (session.get("user_id"),)
         )
         user = curr.fetchone()
-        has_subscription = user and user.get("subscription")
+        has_subscription = user and user[0]
         
         if request.method == "POST":
             if has_subscription:
@@ -309,11 +305,11 @@ def exams():
     curr = None
     try:
         conn = get_db_connection()
-        curr = conn.cursor(dictionary=True)
+        curr = conn.cursor()
 
         # Get distinct days
         curr.execute("SELECT DISTINCT(day) FROM questions ORDER BY day DESC")
-        distinct_days = [row["day"] for row in curr.fetchall()]
+        distinct_days = [row[0] for row in curr.fetchall()]
 
         # Create a function to get day info that can be called from the template
         def get_day_info(day):
@@ -323,11 +319,11 @@ def exams():
                     topic, 
                     COUNT(*) as question_count 
                 FROM questions 
-                WHERE day = %s
+                WHERE day = ?
                 GROUP BY topic
                 LIMIT 1
             """,
-                (day,),
+                (day,)
             )
             return curr.fetchone() or {"topic": None, "question_count": 0}
 
@@ -351,12 +347,12 @@ def quiz(day):
     curr = None
     try:
         conn = get_db_connection()
-        curr = conn.cursor(dictionary=True)
+        curr = conn.cursor()
         user_email = session.get("user_email")
 
         # First check subscription status
         curr.execute(
-            "SELECT subscription FROM users WHERE email = %s",
+            "SELECT subscription FROM users WHERE email = ?",
             (user_email,)
         )
         user_data = curr.fetchone()
@@ -365,19 +361,19 @@ def quiz(day):
             flash("User not found", "error")
             return redirect(url_for("index"))
             
-        if not user_data.get("subscription"):
+        if not user_data[0]:
             flash("You need a premium subscription to access this content", "warning")
             return redirect(url_for("subscription"))
 
         # Then check attempts
         curr.execute(
-            "SELECT attempts FROM quiz_results WHERE user_email = %s AND day = %s",
+            "SELECT attempts FROM quiz_results WHERE user_email = ? AND day = ?",
             (user_email, day)
         )
         attempt_data = curr.fetchone()
         
         # If no record exists, attempts will be None (0 attempts)
-        attempts = attempt_data["attempts"] if attempt_data else 0
+        attempts = attempt_data[0] if attempt_data else 0
         
         if attempts >= 2:
             return render_template("exhaust.html")
@@ -388,9 +384,9 @@ def quiz(day):
             SELECT day, question, option_a, option_b, option_c, option_d, 
                    correct_option, subject 
             FROM questions 
-            WHERE day = %s
+            WHERE day = ?
             """,
-            (day,),
+            (day,)
         )
         questions = curr.fetchall()
 
@@ -433,8 +429,8 @@ def payment_success():
         
         # Set subscription to TRUE (1 in MySQL) for this user
         curr.execute(
-            "UPDATE users SET subscription = TRUE WHERE id = %s",
-            (session.get("user_id"),)
+            "UPDATE users SET subscription = ? WHERE id = ?",
+            (1, session.get("user_id"))
         )
         conn.commit()
         
@@ -468,7 +464,7 @@ def user_results():
             if conn is None:
                 return jsonify({"error": "Failed to connect to database"}), 500
 
-            cursor = conn.cursor(dictionary=True)
+            cursor = conn.cursor()
 
             # Get distinct days attempted by user with their district ranks
             cursor.execute(
@@ -482,10 +478,10 @@ def user_results():
                         WHERE day = q.day AND district = q.district) as total_in_district,
                        q.district
                 FROM quiz_results q
-                WHERE q.user_email = %s
+                WHERE q.user_email = ?
                 ORDER BY q.day DESC
             """,
-                (user_email,),
+                (user_email,)
             )
 
             results = cursor.fetchall()
@@ -495,7 +491,7 @@ def user_results():
                     "user_results.html",
                     user_email=user_email,
                     result_cards=[],
-                    message="No quiz attempts found for this user",
+                    message="No quiz attempts found for this user"
                 )
 
             # Prepare simplified data for template
@@ -503,10 +499,10 @@ def user_results():
             for result in results:
                 result_cards.append(
                     {
-                        "day": result["day"],
-                        "district_rank": result["district_rank"],
-                        "total_in_district": result["total_in_district"],
-                        "district": result["district"],
+                        "day": result[0],
+                        "district_rank": result[1],
+                        "total_in_district": result[2],
+                        "district": result[3],
                     }
                 )
 
@@ -533,7 +529,7 @@ def quiz1():
     curr = None
     try:
         conn = get_db_connection()
-        curr = conn.cursor(dictionary=True)
+        curr = conn.cursor()
 
         # Fetch questions with subject field
         curr.execute(
@@ -541,9 +537,9 @@ def quiz1():
             SELECT day, question, option_a, option_b, option_c, option_d, 
                    correct_option, subject 
             FROM sample
-            WHERE day = %s
+            WHERE day = ?
         """,
-            (0,),
+            (0,)
         )
 
         questions = curr.fetchall()
@@ -603,36 +599,36 @@ def submit_quiz():
     cursor = None
     try:
         conn = get_db_connection()
-        cursor = conn.cursor(dictionary=True)
+        cursor = conn.cursor()
 
         # Start transaction
-        conn.start_transaction()
+        conn.execute("BEGIN TRANSACTION")
 
         # 1. First get the user's district from users table
         cursor.execute(
             """
-        SELECT district FROM users WHERE email = %s
+        SELECT district FROM users WHERE email = ?
         """,
-            (data["user_email"],),
+            (data["user_email"],)
         )
         user_data = cursor.fetchone()
 
-        if not user_data or "district" not in user_data:
+        if not user_data or not user_data[0]:
             return jsonify({"error": "User district not found"}), 400
 
-        district = user_data["district"]
+        district = user_data[0]
 
         # 2. Ensure user exists (for foreign key constraint)
         cursor.execute(
-            "INSERT IGNORE INTO users (email, district) VALUES (%s, %s) ON DUPLICATE KEY UPDATE district = %s",
-            (data["user_email"], district, district),
+            "INSERT OR IGNORE INTO users (email, district) VALUES (?, ?)",
+            (data["user_email"], district),
         )
 
         # 3. Check if a record already exists for this user and day
         cursor.execute(
             """
         SELECT id, attempts FROM quiz_results 
-        WHERE user_email = %s AND day = %s
+        WHERE user_email = ? AND day = ?
         FOR UPDATE
         """,
             (data["user_email"], data["day"]),
@@ -641,39 +637,34 @@ def submit_quiz():
 
         if existing_quiz:
             # Update existing record
-            new_attempts = existing_quiz["attempts"] + 1
+            new_attempts = existing_quiz[1] + 1
             cursor.execute(
                 """
             UPDATE quiz_results 
-            SET total_score = %s, 
-                total_questions = %s, 
-                attempts = %s,
-                district = %s,
+            SET total_score = ?, 
+                total_questions = ?, 
+                attempts = ?,
+                district = ?,
                 completed_at = CURRENT_TIMESTAMP
-            WHERE id = %s
+            WHERE id = ?
             """,
                 (
                     data["total_score"],
                     data["total_questions"],
                     new_attempts,
                     district,  # Update district
-                    existing_quiz["id"],
+                    existing_quiz[0],
                 ),
             )
-            quiz_result_id = existing_quiz["id"]
+            quiz_result_id = existing_quiz[0]
 
             # Update subject results
             for subject, scores in data["subject_scores"].items():
                 cursor.execute(
                     """
-                INSERT INTO subject_results
+                INSERT OR REPLACE INTO subject_results
                 (user_email, day, subject, correct_answers, total_questions, percentage)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE
-                    correct_answers = VALUES(correct_answers),
-                    total_questions = VALUES(total_questions),
-                    percentage = VALUES(percentage),
-                    completed_at = CURRENT_TIMESTAMP
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                     (
                         data["user_email"],
@@ -690,7 +681,7 @@ def submit_quiz():
                 """
             INSERT INTO quiz_results 
             (user_email, day, total_score, total_questions, attempts, district)
-            VALUES (%s, %s, %s, %s, %s, %s)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
                 (
                     data["user_email"],
@@ -709,7 +700,7 @@ def submit_quiz():
                     """
                 INSERT INTO subject_results
                 (user_email, day, subject, correct_answers, total_questions, percentage)
-                VALUES (%s, %s, %s, %s, %s, %s)
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                     (
                         data["user_email"],
@@ -775,10 +766,10 @@ def register():
         curr = None
         try:
             conn = get_db_connection()
-            curr = conn.cursor(dictionary=True)
+            curr = conn.cursor()
 
             # Check if email exists
-            curr.execute("SELECT id FROM users WHERE email = %s", (email,))
+            curr.execute("SELECT id FROM users WHERE email = ?", (email,))
             if curr.fetchone():
                 flash("Email already registered. Please login.", "error")
                 return redirect(url_for("register"))
@@ -787,7 +778,7 @@ def register():
             hashed_password = generate_password_hash(password)
             curr.execute(
                 """INSERT INTO users (name, phone, email, category, district, password)
-                VALUES (%s, %s, %s, %s, %s, %s)""",
+                VALUES (?, ?, ?, ?, ?, ?)""",
                 (name, phone, email, category, district, hashed_password),
             )
             conn.commit()
@@ -844,8 +835,8 @@ def addQuestions():
 
             curr.execute(
                 """INSERT INTO questions 
-                (day, question, option_a, option_b, option_c, option_d, correct_option, subject,topic)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s,%s)""",
+                (day, question, option_a, option_b, option_c, option_d, correct_option, subject, topic)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     day,
                     question,
@@ -903,7 +894,7 @@ def addQuestions1():
             curr.execute(
                 """INSERT INTO sample
                 (day, question, option_a, option_b, option_c, option_d, correct_option, subject)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     day,
                     question,
@@ -942,15 +933,15 @@ def login():
         curr = None
         try:
             conn = get_db_connection()
-            curr = conn.cursor(dictionary=True)
+            curr = conn.cursor()
 
-            curr.execute("SELECT * FROM users WHERE email = %s", (email,))
+            curr.execute("SELECT * FROM users WHERE email = ?", (email,))
             user = curr.fetchone()
 
-            if user and check_password_hash(user["password"], password):
-                session["user_id"] = user["id"]
-                session["user_name"] = user["name"]
-                session["user_email"] = user["email"]
+            if user and check_password_hash(user[5], password):
+                session["user_id"] = user[0]
+                session["user_name"] = user[1]
+                session["user_email"] = user[3]
                 flash("Login successful", "success")
 
                 # Redirect to the originally requested URL if it exists
@@ -1004,7 +995,7 @@ def score_board():
                     jsonify({"error": "Failed to connect to the database"}),
                     500,
                 )
-            cursor = conn.cursor(dictionary=True)
+            cursor = conn.cursor()
 
             # Main quiz results query
             cursor.execute(
@@ -1012,7 +1003,7 @@ def score_board():
                 SELECT q.*, u.`name` as `student_name`, u.`district`
                 FROM `quiz_results` q
                 JOIN `users` u ON q.`user_email` = u.`email`
-                WHERE q.`user_email` = %s AND q.`day` = %s
+                WHERE q.`user_email` = ? AND q.`day` = ?
             """,
                 (user_email, day),
             )
@@ -1033,17 +1024,17 @@ def score_board():
                 """
                 SELECT `subject`, `correct_answers`, `total_questions`, `percentage`
                 FROM `subject_results`
-                WHERE `user_email` = %s AND `day` = %s
+                WHERE `user_email` = ? AND `day` = ?
             """,
                 (user_email, day),
             )
 
             subject_scores = {}
             for row in cursor.fetchall():
-                subject_scores[row["subject"]] = {
-                    "correct": row["correct_answers"],
-                    "total": row["total_questions"],
-                    "percentage": row["percentage"],
+                subject_scores[row[0]] = {
+                    "correct": row[1],
+                    "total": row[2],
+                    "percentage": row[3],
                 }
 
             # District rank query
@@ -1051,70 +1042,70 @@ def score_board():
                 """
                 SELECT COUNT(*) + 1 as `rank`
                 FROM `quiz_results`
-                WHERE `day` = %s AND `district` = %s AND `total_score` > (
+                WHERE `day` = ? AND `district` = ? AND `total_score` > (
                     SELECT `total_score` FROM `quiz_results`
-                    WHERE `user_email` = %s AND `day` = %s
+                    WHERE `user_email` = ? AND `day` = ?
                 )
             """,
-                (day, quiz_data["district"], user_email, day),
+                (day, quiz_data[8], user_email, day),
             )
 
             district_rank_result = cursor.fetchone()
-            district_rank = district_rank_result["rank"] if district_rank_result else 1
+            district_rank = district_rank_result[0] if district_rank_result else 1
 
             # District members attempted query
             cursor.execute(
                 """
                 SELECT COUNT(DISTINCT `user_email`) as `total`
                 FROM `quiz_results`
-                WHERE `day` = %s AND `district` = %s
+                WHERE `day` = ? AND `district` = ?
             """,
-                (day, quiz_data["district"]),
+                (day, quiz_data[8]),
             )
 
-            total_members_attempted = cursor.fetchone()["total"]
+            total_members_attempted = cursor.fetchone()[0]
 
             # District average query
             cursor.execute(
                 """
                 SELECT COALESCE(AVG(`total_score`), 0) AS `avg_score`
                 FROM `quiz_results`
-                WHERE `day` = %s AND `district` = %s
+                WHERE `day` = ? AND `district` = ?
             """,
-                (day, quiz_data["district"]),
+                (day, quiz_data[8]),
             )
 
             district_avg_result = cursor.fetchone()
-            district_average = round(float(district_avg_result["avg_score"]), 2)
+            district_average = round(float(district_avg_result[0]), 2)
 
             # State average query
             cursor.execute(
                 """
                 SELECT COALESCE(AVG(`total_score`), 0) AS `avg_score`
                 FROM `quiz_results`
-                WHERE `day` = %s
+                WHERE `day` = ?
             """,
                 (day,),
             )
 
             state_avg_result = cursor.fetchone()
-            state_average = round(float(state_avg_result["avg_score"]), 2)
+            state_average = round(float(state_avg_result[0]), 2)
 
             performance_data = {
                 "user_id": user_email,
                 "day": day,
-                "student_name": quiz_data.get("student_name", "Test Student"),
-                "total_score": quiz_data["total_score"],
-                "total_questions": quiz_data["total_questions"],
+                "student_name": quiz_data[9],
+                "total_score": quiz_data[2],
+                "total_questions": quiz_data[3],
                 "subjects": subject_scores,
-                "district": quiz_data["district"],
+                "district": quiz_data[8],
                 "district_rank": district_rank,
                 "total_members_attempted": total_members_attempted,
                 "district_average": district_average,
                 "state_average": state_average,
                 "date_completed": (
-                    quiz_data["completed_at"].strftime("%Y-%m-%d")
-                    if quiz_data["completed_at"]
+                    quiz_data[6].strftime("%Y-%m-%d")
+                    if quiz_data[6]
                     else None
                 ),
             }
